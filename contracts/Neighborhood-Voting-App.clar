@@ -1,0 +1,226 @@
+(define-constant contract-owner tx-sender)
+(define-constant err-owner-only (err u100))
+(define-constant err-not-registered (err u101))
+(define-constant err-already-registered (err u102))
+(define-constant err-proposal-not-found (err u103))
+(define-constant err-voting-closed (err u104))
+(define-constant err-already-voted (err u105))
+(define-constant err-invalid-vote (err u106))
+(define-constant err-proposal-active (err u107))
+
+(define-data-var next-proposal-id uint u1)
+(define-data-var registration-fee uint u1000000)
+
+(define-map residents principal 
+  {
+    registered: bool,
+    registration-block: uint,
+    address: (string-ascii 100)
+  }
+)
+
+(define-map proposals uint
+  {
+    title: (string-ascii 200),
+    description: (string-ascii 500),
+    creator: principal,
+    start-block: uint,
+    end-block: uint,
+    yes-votes: uint,
+    no-votes: uint,
+    total-voters: uint,
+    active: bool
+  }
+)
+
+(define-map votes {proposal-id: uint, voter: principal}
+  {
+    vote: bool,
+    block-height: uint
+  }
+)
+
+(define-map proposal-voters uint (list 200 principal))
+
+(define-read-only (get-resident (resident principal))
+  (map-get? residents resident)
+)
+
+(define-read-only (get-proposal (proposal-id uint))
+  (map-get? proposals proposal-id)
+)
+
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+  (map-get? votes {proposal-id: proposal-id, voter: voter})
+)
+
+(define-read-only (get-current-proposal-id)
+  (var-get next-proposal-id)
+)
+
+(define-read-only (get-registration-fee)
+  (var-get registration-fee)
+)
+
+(define-read-only (is-voting-active (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    proposal (and 
+      (get active proposal)
+      (>= stacks-block-height (get start-block proposal))
+      (<= stacks-block-height (get end-block proposal))
+    )
+    false
+  )
+)
+
+(define-read-only (get-proposal-results (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    proposal (ok {
+      yes-votes: (get yes-votes proposal),
+      no-votes: (get no-votes proposal),
+      total-voters: (get total-voters proposal),
+      winner: (if (> (get yes-votes proposal) (get no-votes proposal)) "YES" "NO")
+    })
+    (err err-proposal-not-found)
+  )
+)
+
+(define-read-only (get-all-proposals)
+  (let ((current-id (var-get next-proposal-id)))
+    (map get-proposal-summary (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10))
+  )
+)
+
+(define-read-only (get-proposal-summary (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    proposal (some {
+      id: proposal-id,
+      title: (get title proposal),
+      creator: (get creator proposal),
+      end-block: (get end-block proposal),
+      yes-votes: (get yes-votes proposal),
+      no-votes: (get no-votes proposal),
+      active: (get active proposal)
+    })
+    none
+  )
+)
+
+(define-public (register-resident (address (string-ascii 100)))
+  (let ((existing-resident (map-get? residents tx-sender)))
+    (if (is-some existing-resident)
+      err-already-registered
+      (begin
+        (try! (stx-transfer? (var-get registration-fee) tx-sender contract-owner))
+        (map-set residents tx-sender {
+          registered: true,
+          registration-block: stacks-block-height,
+          address: address
+        })
+        (ok true)
+      )
+    )
+  )
+)
+
+(define-public (create-proposal 
+  (title (string-ascii 200))
+  (description (string-ascii 500))
+  (duration-blocks uint)
+)
+  (let (
+    (proposal-id (var-get next-proposal-id))
+    (resident (map-get? residents tx-sender))
+  )
+    (asserts! (is-some resident) err-not-registered)
+    (asserts! (get registered (unwrap-panic resident)) err-not-registered)
+    
+    (map-set proposals proposal-id {
+      title: title,
+      description: description,
+      creator: tx-sender,
+      start-block: stacks-block-height,
+      end-block: (+ stacks-block-height duration-blocks),
+      yes-votes: u0,
+      no-votes: u0,
+      total-voters: u0,
+      active: true
+    })
+    
+    (map-set proposal-voters proposal-id (list))
+    (var-set next-proposal-id (+ proposal-id u1))
+    (ok proposal-id)
+  )
+)
+
+(define-public (vote (proposal-id uint) (vote-yes bool))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (resident (unwrap! (map-get? residents tx-sender) err-not-registered))
+    (existing-vote (map-get? votes {proposal-id: proposal-id, voter: tx-sender}))
+  )
+    (asserts! (get registered resident) err-not-registered)
+    (asserts! (is-none existing-vote) err-already-voted)
+    (asserts! (is-voting-active proposal-id) err-voting-closed)
+    
+    (map-set votes {proposal-id: proposal-id, voter: tx-sender} {
+      vote: vote-yes,
+      block-height: stacks-block-height
+    })
+    
+    (let (
+      (current-voters (default-to (list) (map-get? proposal-voters proposal-id)))
+      (new-voters (unwrap! (as-max-len? (append current-voters tx-sender) u200) err-invalid-vote))
+    )
+      (map-set proposal-voters proposal-id new-voters)
+      
+      (if vote-yes
+        (map-set proposals proposal-id (merge proposal {
+          yes-votes: (+ (get yes-votes proposal) u1),
+          total-voters: (+ (get total-voters proposal) u1)
+        }))
+        (map-set proposals proposal-id (merge proposal {
+          no-votes: (+ (get no-votes proposal) u1),
+          total-voters: (+ (get total-voters proposal) u1)
+        }))
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-public (close-proposal (proposal-id uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found)))
+    (asserts! (or (is-eq tx-sender contract-owner) (is-eq tx-sender (get creator proposal))) err-owner-only)
+    (asserts! (get active proposal) err-voting-closed)
+    (asserts! (> stacks-block-height (get end-block proposal)) err-proposal-active)
+    
+    (map-set proposals proposal-id (merge proposal {active: false}))
+    (ok true)
+  )
+)
+
+(define-public (set-registration-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set registration-fee new-fee)
+    (ok true)
+  )
+)
+
+(define-public (emergency-close-proposal (proposal-id uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found)))
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (get active proposal) err-voting-closed)
+    
+    (map-set proposals proposal-id (merge proposal {active: false}))
+    (ok true)
+  )
+)
+
+(define-public (withdraw-fees (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (stx-transfer? amount (as-contract tx-sender) contract-owner)
+  )
+)
