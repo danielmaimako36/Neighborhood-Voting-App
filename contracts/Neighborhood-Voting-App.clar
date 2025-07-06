@@ -7,6 +7,9 @@
 (define-constant err-already-voted (err u105))
 (define-constant err-invalid-vote (err u106))
 (define-constant err-proposal-active (err u107))
+(define-constant err-invalid-delegate (err u108))
+(define-constant err-self-delegation (err u109))
+(define-constant err-not-delegate (err u110))
 
 (define-data-var next-proposal-id uint u1)
 (define-data-var registration-fee uint u1000000)
@@ -222,5 +225,83 @@
   (begin
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (stx-transfer? amount (as-contract tx-sender) contract-owner)
+  )
+)
+
+
+
+(define-map delegations principal principal)
+
+(define-read-only (get-delegate (delegator principal))
+  (map-get? delegations delegator)
+)
+
+(define-read-only (has-delegate (delegator principal))
+  (is-some (map-get? delegations delegator))
+)
+
+(define-read-only (get-effective-voter (original-voter principal))
+  (default-to original-voter (map-get? delegations original-voter))
+)
+
+(define-public (set-delegate (delegate principal))
+  (let ((resident (unwrap! (map-get? residents tx-sender) err-not-registered)))
+    (asserts! (get registered resident) err-not-registered)
+    (asserts! (not (is-eq tx-sender delegate)) err-self-delegation)
+    (asserts! (is-some (map-get? residents delegate)) err-invalid-delegate)
+    (asserts! (get registered (unwrap-panic (map-get? residents delegate))) err-invalid-delegate)
+    
+    (map-set delegations tx-sender delegate)
+    (ok true)
+  )
+)
+
+(define-public (remove-delegate)
+  (let ((resident (unwrap! (map-get? residents tx-sender) err-not-registered)))
+    (asserts! (get registered resident) err-not-registered)
+    (asserts! (has-delegate tx-sender) err-not-delegate)
+    
+    (map-delete delegations tx-sender)
+    (ok true)
+  )
+)
+
+(define-public (vote-as-delegate (proposal-id uint) (vote-yes bool) (delegator principal))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (delegator-resident (unwrap! (map-get? residents delegator) err-not-registered))
+    (delegate-resident (unwrap! (map-get? residents tx-sender) err-not-registered))
+    (current-delegate (unwrap! (map-get? delegations delegator) err-not-delegate))
+    (existing-vote (map-get? votes {proposal-id: proposal-id, voter: delegator}))
+  )
+    (asserts! (get registered delegator-resident) err-not-registered)
+    (asserts! (get registered delegate-resident) err-not-registered)
+    (asserts! (is-eq tx-sender current-delegate) err-not-delegate)
+    (asserts! (is-none existing-vote) err-already-voted)
+    (asserts! (is-voting-active proposal-id) err-voting-closed)
+    
+    (map-set votes {proposal-id: proposal-id, voter: delegator} {
+      vote: vote-yes,
+      block-height: stacks-block-height
+    })
+    
+    (let (
+      (current-voters (default-to (list) (map-get? proposal-voters proposal-id)))
+      (new-voters (unwrap! (as-max-len? (append current-voters delegator) u200) err-invalid-vote))
+    )
+      (map-set proposal-voters proposal-id new-voters)
+      
+      (if vote-yes
+        (map-set proposals proposal-id (merge proposal {
+          yes-votes: (+ (get yes-votes proposal) u1),
+          total-voters: (+ (get total-voters proposal) u1)
+        }))
+        (map-set proposals proposal-id (merge proposal {
+          no-votes: (+ (get no-votes proposal) u1),
+          total-voters: (+ (get total-voters proposal) u1)
+        }))
+      )
+      (ok true)
+    )
   )
 )
