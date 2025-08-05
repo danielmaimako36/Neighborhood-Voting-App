@@ -11,6 +11,12 @@
 (define-constant err-self-delegation (err u109))
 (define-constant err-not-delegate (err u110))
 
+(define-constant err-insufficient-reputation (err u111))
+(define-constant base-reputation u100)
+(define-constant max-reputation u1000)
+(define-constant participation-bonus u25)
+(define-constant proposal-creation-bonus u50)
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var registration-fee uint u1000000)
 
@@ -303,5 +309,64 @@
       )
       (ok true)
     )
+  )
+)
+
+
+
+(define-map resident-reputation principal
+  {
+    current-score: uint,
+    proposals-created: uint,
+    votes-cast: uint,
+    streak-days: uint,
+    last-activity-block: uint
+  }
+)
+
+(define-read-only (get-reputation (resident principal))
+  (default-to {
+    current-score: base-reputation,
+    proposals-created: u0,
+    votes-cast: u0,
+    streak-days: u0,
+    last-activity-block: u0
+  } (map-get? resident-reputation resident))
+)
+
+(define-read-only (calculate-voting-weight (voter principal))
+  (let ((reputation (get-reputation voter)))
+    (/ (get current-score reputation) u100)
+  )
+)
+
+(define-read-only (get-reputation-tier (resident principal))
+  (let ((score (get current-score (get-reputation resident))))
+    (if (<= score u200) "Bronze"
+      (if (<= score u500) "Silver" 
+        (if (<= score u800) "Gold" "Platinum")
+      )
+    )
+  )
+)
+
+(define-private (update-reputation (resident principal) (activity-type (string-ascii 20)))
+  (let (
+    (current-rep (get-reputation resident))
+    (bonus (if (is-eq activity-type "vote") participation-bonus proposal-creation-bonus))
+    (new-score (if (<= (+ (get current-score current-rep) bonus) max-reputation)
+                   (+ (get current-score current-rep) bonus)
+                   max-reputation))
+  )
+    (map-set resident-reputation resident (merge current-rep {
+      current-score: new-score,
+      votes-cast: (if (is-eq activity-type "vote") 
+                    (+ (get votes-cast current-rep) u1) 
+                    (get votes-cast current-rep)),
+      proposals-created: (if (is-eq activity-type "proposal") 
+                           (+ (get proposals-created current-rep) u1) 
+                           (get proposals-created current-rep)),
+      last-activity-block: stacks-block-height
+    }))
   )
 )
