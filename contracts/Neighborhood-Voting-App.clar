@@ -17,6 +17,12 @@
 (define-constant participation-bonus u25)
 (define-constant proposal-creation-bonus u50)
 
+(define-constant category-infrastructure "infrastructure")
+(define-constant category-safety "safety")
+(define-constant category-events "events")
+(define-constant category-budget "budget")
+(define-constant category-environmental "environmental")
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var registration-fee uint u1000000)
 
@@ -368,5 +374,89 @@
                            (get proposals-created current-rep)),
       last-activity-block: stacks-block-height
     }))
+  )
+)
+
+
+
+(define-map proposal-categories uint (string-ascii 20))
+(define-map category-stats (string-ascii 20) 
+  {
+    total-proposals: uint,
+    total-votes: uint,
+    avg-participation: uint
+  }
+)
+
+(define-read-only (is-valid-category (category (string-ascii 20)))
+  (or 
+    (is-eq category category-infrastructure)
+    (or 
+      (is-eq category category-safety)
+      (or 
+        (is-eq category category-events)
+        (or 
+          (is-eq category category-budget)
+          (is-eq category category-environmental)
+        )
+      )
+    )
+  )
+)
+
+(define-read-only (get-proposal-category (proposal-id uint))
+  (map-get? proposal-categories proposal-id)
+)
+
+(define-read-only (get-category-stats (category (string-ascii 20)))
+  (default-to {total-proposals: u0, total-votes: u0, avg-participation: u0}
+    (map-get? category-stats category))
+)
+
+(define-read-only (get-proposals-by-category (category (string-ascii 20)))
+  (filter is-category-match 
+    (map get-proposal-with-category (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10))
+  )
+)
+
+(define-read-only (get-proposal-with-category (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    proposal (some {
+      id: proposal-id,
+      title: (get title proposal),
+      category: (default-to "uncategorized" (map-get? proposal-categories proposal-id)),
+      yes-votes: (get yes-votes proposal),
+      no-votes: (get no-votes proposal),
+      active: (get active proposal)
+    })
+    none
+  )
+)
+
+(define-read-only (is-category-match (proposal-opt (optional {id: uint, title: (string-ascii 200), category: (string-ascii 20), yes-votes: uint, no-votes: uint, active: bool})))
+  (match proposal-opt
+    proposal true
+    false
+  )
+)
+
+(define-public (set-proposal-category (proposal-id uint) (category (string-ascii 20)))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found)))
+    (asserts! (or (is-eq tx-sender contract-owner) (is-eq tx-sender (get creator proposal))) err-owner-only)
+    (asserts! (is-valid-category category) err-invalid-vote)
+    
+    (map-set proposal-categories proposal-id category)
+    (update-category-stats category)
+    (ok true)
+  )
+)
+
+(define-private (update-category-stats (category (string-ascii 20)))
+  (let ((current-stats (get-category-stats category)))
+    (map-set category-stats category {
+      total-proposals: (+ (get total-proposals current-stats) u1),
+      total-votes: (get total-votes current-stats),
+      avg-participation: (get avg-participation current-stats)
+    })
   )
 )
