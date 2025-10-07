@@ -23,6 +23,11 @@
 (define-constant category-budget "budget")
 (define-constant category-environmental "environmental")
 
+(define-constant err-milestone-not-found (err u112))
+(define-constant err-proposal-not-approved (err u113))
+(define-constant err-milestone-already-complete (err u114))
+(define-constant err-max-milestones-reached (err u115))
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var registration-fee uint u1000000)
 
@@ -458,5 +463,66 @@
       total-votes: (get total-votes current-stats),
       avg-participation: (get avg-participation current-stats)
     })
+  )
+)
+
+(define-map proposal-milestones uint (list 10 {description: (string-ascii 100), completed: bool, completion-block: uint}))
+(define-map milestone-count uint uint)
+
+(define-read-only (get-proposal-milestones (proposal-id uint))
+  (default-to (list) (map-get? proposal-milestones proposal-id))
+)
+
+(define-read-only (get-milestone-progress (proposal-id uint))
+  (let ((milestones (get-proposal-milestones proposal-id)))
+    (ok {
+      total: (len milestones),
+      completed: (len (filter is-milestone-complete milestones)),
+      progress-percentage: (if (> (len milestones) u0)
+        (/ (* (len (filter is-milestone-complete milestones)) u100) (len milestones))
+        u0)
+    })
+  )
+)
+
+(define-read-only (is-milestone-complete (milestone {description: (string-ascii 100), completed: bool, completion-block: uint}))
+  (get completed milestone)
+)
+
+(define-public (add-milestone (proposal-id uint) (description (string-ascii 100)))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (current-milestones (default-to (list) (map-get? proposal-milestones proposal-id)))
+  )
+    (asserts! (or (is-eq tx-sender (get creator proposal)) (is-eq tx-sender contract-owner)) err-owner-only)
+    (asserts! (not (get active proposal)) err-proposal-active)
+    (asserts! (> (get yes-votes proposal) (get no-votes proposal)) err-proposal-not-approved)
+    
+    (let ((new-milestone {description: description, completed: false, completion-block: u0}))
+      (match (as-max-len? (append current-milestones new-milestone) u10)
+        updated-list (begin
+          (map-set proposal-milestones proposal-id updated-list)
+          (ok true)
+        )
+        err-max-milestones-reached
+      )
+    )
+  )
+)
+
+(define-public (complete-milestone (proposal-id uint) (milestone-index uint))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (milestones (unwrap! (some (get-proposal-milestones proposal-id)) err-milestone-not-found))
+    (target-milestone (unwrap! (element-at? milestones milestone-index) err-milestone-not-found))
+  )
+    (asserts! (or (is-eq tx-sender (get creator proposal)) (is-eq tx-sender contract-owner)) err-owner-only)
+    (asserts! (not (get completed target-milestone)) err-milestone-already-complete)
+    
+    (let ((updated-milestone (merge target-milestone {completed: true, completion-block: stacks-block-height})))
+      (map-set proposal-milestones proposal-id 
+        (unwrap! (replace-at? milestones milestone-index updated-milestone) err-milestone-not-found))
+      (ok true)
+    )
   )
 )
