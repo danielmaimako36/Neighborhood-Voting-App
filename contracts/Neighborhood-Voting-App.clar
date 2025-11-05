@@ -28,6 +28,11 @@
 (define-constant err-milestone-already-complete (err u114))
 (define-constant err-max-milestones-reached (err u115))
 
+(define-constant err-invalid-pledge (err u116))
+(define-constant err-funding-goal-not-met (err u117))
+(define-constant err-cannot-refund (err u118))
+(define-constant min-pledge u100000)
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var registration-fee uint u1000000)
 
@@ -524,5 +529,74 @@
         (unwrap! (replace-at? milestones milestone-index updated-milestone) err-milestone-not-found))
       (ok true)
     )
+  )
+)
+
+(define-map proposal-funding uint
+  {
+    goal: uint,
+    collected: uint,
+    released: uint,
+    active: bool
+  }
+)
+
+(define-map pledges {proposal-id: uint, pledger: principal} uint)
+(define-map total-pledgers uint uint)
+
+(define-read-only (get-funding-status (proposal-id uint))
+  (default-to {goal: u0, collected: u0, released: u0, active: false}
+    (map-get? proposal-funding proposal-id))
+)
+
+(define-read-only (get-pledge (proposal-id uint) (pledger principal))
+  (default-to u0 (map-get? pledges {proposal-id: proposal-id, pledger: pledger}))
+)
+
+(define-read-only (get-funding-progress (proposal-id uint))
+  (let ((funding (get-funding-status proposal-id)))
+    (if (> (get goal funding) u0)
+      (/ (* (get collected funding) u100) (get goal funding))
+      u0)
+  )
+)
+
+(define-public (set-funding-goal (proposal-id uint) (goal uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found)))
+    (asserts! (is-eq tx-sender (get creator proposal)) err-owner-only)
+    (asserts! (>= goal min-pledge) err-invalid-pledge)
+    (map-set proposal-funding proposal-id {goal: goal, collected: u0, released: u0, active: true})
+    (ok true)
+  )
+)
+
+(define-public (pledge-to-proposal (proposal-id uint) (amount uint))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (funding (get-funding-status proposal-id))
+    (current-pledge (get-pledge proposal-id tx-sender))
+  )
+    (asserts! (>= amount min-pledge) err-invalid-pledge)
+    (asserts! (get active funding) err-voting-closed)
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (map-set pledges {proposal-id: proposal-id, pledger: tx-sender} (+ current-pledge amount))
+    (map-set proposal-funding proposal-id (merge funding {collected: (+ (get collected funding) amount)}))
+    (ok true)
+  )
+)
+
+(define-public (release-milestone-funds (proposal-id uint) (milestone-index uint))
+  (let (
+    (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+    (funding (get-funding-status proposal-id))
+    (milestones (get-proposal-milestones proposal-id))
+    (milestone (unwrap! (element-at? milestones milestone-index) err-milestone-not-found))
+    (release-amount (/ (get collected funding) (len milestones)))
+  )
+    (asserts! (get completed milestone) err-milestone-already-complete)
+    (asserts! (<= (+ (get released funding) release-amount) (get collected funding)) err-invalid-vote)
+    (try! (as-contract (stx-transfer? release-amount tx-sender (get creator proposal))))
+    (map-set proposal-funding proposal-id (merge funding {released: (+ (get released funding) release-amount)}))
+    (ok release-amount)
   )
 )
